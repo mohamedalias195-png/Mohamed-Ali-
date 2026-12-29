@@ -1426,14 +1426,14 @@
    participations = عدد الأنشطة التي أكملها الطالب.
    ============================================================ */
 var LEADERBOARD = {
-  updated: "٢٤ ديسمبر ٢٠٢٦",
+  updated: "٢٩ ديسمبر ٢٠٢٦",
   students: [
     { name: "أحمد محمود", studentClass: "6A", bestScore: 25, totalScore: 25, participations: 1 },
     { name: "فراس كريم", studentClass: "6D", bestScore: 25, totalScore: 25, participations: 1 },
-    { name: "محمد وليد", studentClass: "6D", bestScore: 25, totalScore: 25, participations: 5 },
+    { name: "محمد وليد", studentClass: "6D", bestScore: 25, totalScore: 25, participations: 6 },
     { name: "أويس أحمد", studentClass: "6D", bestScore: 25, totalScore: 25, participations: 2 },
     { name: "آدم عصام عادل", studentClass: "6D", bestScore: 25, totalScore: 25, participations: 2 },
-    { name: "حمزة أحمد ثابت", studentClass: "6D", bestScore: 25, totalScore: 25, participations: 5 },
+    { name: "حمزة أحمد ثابت", studentClass: "6D", bestScore: 25, totalScore: 25, participations: 6 },
     { name: "عبدالرحمن محمد", studentClass: "6A", bestScore: 25, totalScore: 25, participations: 3 },
     { name: "عمر علي", studentClass: "6A", bestScore: 24, totalScore: 25, participations: 2 },
     { name: "آدم عبده", studentClass: "6A", bestScore: 24, totalScore: 25, participations: 2 },
@@ -4156,38 +4156,49 @@ var PASSAGES = [
       return;
     }
     var params = resultFormParams(v);
-    /* سلسلة بدائل تلقائية لعارض واتساب: fetch بـkeepalive، ثم
-       fetch بلا keepalive (بعض WebView يرفض keepalive من file://)،
-       ثم sendBeacon، ثم نموذج POST إلى إطار مخفي. كل وسيلة لا
-       تبدأ إلا بعد فشل سابقتها. نجاح fetch = اكتمال الطلب ورد
-       الخادم؛ نجاح sendBeacon = قبول المتصفح الطلب في طابور
-       الإرسال؛ نجاح الإطار = اكتمال تنقّل رد النموذج داخله. */
-    var steps = [
-      function(){ return fetchSendOnce(params, 12000, true); },
-      function(){ return fetchSendOnce(params, 12000, false); },
-      function(){ return beaconSend(params); },
-      function(){ return iframeSendPromise(v); }
+    /* إصلاح 2026-12-29 بعد نجاح كاذب موثق بالصور (حمزة ومحمد
+       وليد ظهرت لهما «وصلت نتيجتك» ولم تصل النتيجة النموذج،
+       بينما وصلت نتيجة يوسف): fetch بـno-cors ينجح عند أي رد
+       HTTP حتى لو لم يسجّل Google الرد، وsendBeacon مجرد قبول
+       في طابور المتصفح، فتحميل/اكتمال قناة واحدة ليس إثبات
+       وصول. الآن إرسال مزدوج بقناتين مستقلتين: نموذج POST
+       حقيقي إلى iframe مخفي (تنقّل رد Google داخل الإطار)،
+       ثم fetch POST، ولا تظهر «وصلت نتيجتك» إلا بعد اكتمال
+       القناتين معًا؛ فإذا تعذرت قناة أُعيدت مرة، فإن بقيت
+       متعذرة ظهر فشل واضح وزر إعادة إرسال ولم تُفتح المراجعة.
+       قد يصل الرد مكررًا بنفس رمز التحقق فيُحسب مرة واحدة.
+       sendBeacon لم يعد يُحتسب نجاحًا أبدًا. */
+    var channels = [
+      { name: "iframe", run: function(){ return iframeSendPromise(v); } },
+      { name: "fetch", run: function(){ return fetchSendOnce(params, 15000, false); } }
     ];
-    var attempt = 0;
-    function tryOnce(){
+    var doneCount = 0, failed = [];
+    function finishChannel(){
       if (!state.sending) return;
-      if (attempt >= steps.length){
-        showSendFailure("لم يكتمل الإرسال من هنا. جرّب «افتح في Chrome» أو أعد الإرسال، أو انسخ النتيجة وأرسلها لمعلمك واتساب.");
-        return;
-      }
-      if (attempt > 0){
-        status.textContent = "جارٍ إعادة الإرسال تلقائيًا بطريقة أخرى... لا تغلق الصفحة.";
-        banner.textContent = "جارٍ إعادة الإرسال...";
-      }
-      var step = steps[attempt++];
-      step().then(function(){
-        if (state.sending) onSendSucceeded();
-      }, function(){
-        if (!state.sending) return;
-        setTimeout(tryOnce, 800);
+      if (doneCount + failed.length < channels.length) return;
+      if (!failed.length){ onSendSucceeded(); return; }
+      /* إعادة القنوات المتعذرة مرة واحدة قبل إعلان الفشل */
+      var retryList = failed; failed = [];
+      var retried = 0;
+      status.textContent = "جارٍ إعادة الإرسال تلقائيًا للتأكد من الوصول... لا تغلق الصفحة.";
+      banner.textContent = "جارٍ التأكد من الإرسال...";
+      retryList.forEach(function(ch){
+        setTimeout(function(){
+          ch.run().then(function(){
+            retried++;
+            if (retried === retryList.length && state.sending) onSendSucceeded();
+          }, function(){
+            retried++;
+            if (retried === retryList.length && state.sending)
+              showSendFailure("لم نتأكد من وصول نتيجتك. اضغط «إعادة محاولة الإرسال»، أو افتح الرابط في Chrome وأعد الإرسال، أو انسخ النتيجة وأرسلها لمعلمك واتساب.");
+          });
+        }, 900);
       });
     }
-    tryOnce();
+    channels.forEach(function(ch){
+      ch.run().then(function(){ doneCount++; finishChannel(); },
+                    function(){ failed.push(ch); finishChannel(); });
+    });
   }
   $("result-send-frame").addEventListener("load", function(){
     /* لا نجاح من تحميل الإطار إلا في مسار الاحتياطي بلا fetch؛
